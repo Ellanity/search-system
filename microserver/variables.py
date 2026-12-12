@@ -3,10 +3,12 @@
 ###############################################
 # The directory from which the project is 
 # launched
-WORKING_DIRECTORY=r"C:\Users\...\GitHub\search-system\microserver"
+from pathlib import Path
+
+WORKING_DIRECTORY = str(Path(__file__).resolve().parent)
 # HTTP settings
 HTTP_PORT=3000
-HOST="0.0.0.0"
+HOST="127.0.0.1"
 SERVER_ADDRESS = (HOST, HTTP_PORT)
 
 ###############################################
@@ -31,7 +33,7 @@ DOCUMENTS_DIRECTORY_URL="documents"
 SEARCH_IMAGES_DOCUMENTS_DIRECTORY_URL="search_images_documents"
 # Time period in seconds - how often the web 
 # crawler is launched
-CRAWLER_TIMESPAN_SEC=600
+CRAWLER_TIMESPAN_SEC=10
 # Time period in seconds - after what period of 
 # time information about the file is considered 
 # outdated

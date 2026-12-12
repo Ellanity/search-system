@@ -6,6 +6,7 @@ from text_processor import TextProcessor
 
 # work with files
 import os
+import re
 
 class Summarizer(object):
     
@@ -70,7 +71,6 @@ class SummarizerClassicSummary(Summarizer):
                     "count_of_symbols_in_paragraph": count_of_symbols_before_in_paragraph
                 }
 
-            COUNT_OF_SENTENCES_TO_RETURN = 10
             sentences_to_return = []
             min_weight_in_sentences_to_return = 0
 
@@ -125,7 +125,7 @@ class SummarizerClassicSummary(Summarizer):
                                 sentences_to_return[sentence_to_retrun_index]["sentence_weight"])
 
             # print(sentences_to_return)
-            return [sentence["sentence"].capitalize() for sentence in sentences_to_return]
+            return [sentence["sentence"] for sentence in sentences_to_return]
 
         @staticmethod   
         def summarize(text: str) -> list:
@@ -137,11 +137,9 @@ class SummarizerClassicSummary(Summarizer):
             return list(sentences)
 
 
-import spacy
 # https://github.com/talmago/spacy_ke
 # https://spacy.io/models/it (it_core_news_lg)
 # https://spacy.io/models/ru (ru_core_news_lg)
-import spacy_ke
 
 class SummarizerKeywordsSummary(Summarizer):
     
@@ -150,6 +148,8 @@ class SummarizerKeywordsSummary(Summarizer):
             
         @staticmethod   
         def summarize(text: str, language) -> list:
+            import spacy
+            import spacy_ke  # registers the "yake" pipeline
             
             result = []
             cleared_text = TextProcessor.makeClearedTextFromRawHtmlText(text, True, True, True)
@@ -269,16 +269,9 @@ class LuhnSummarizer:
     
     def _getSignificantTokens(self, text):
         """ Метод для подсчёта того, какие токены являются значимыми. """
-        ### var 1 
-        # tokens_counter = Counter(tokenize_text(text))
-        ###
-
-        ### var 2
-        tokens_with_indexes = TextProcessor.tokenizeTextByWords(text)
-        tokens = list(tokens_with_indexes)
-        tokens_counter = Counter(tokens)
-        ### 
-        significant_tokens_max_count = int(len(tokens_counter) * self.significant_percentage)
+        # Count repeated words, not the unique keys of the neural tokenizer.
+        tokens_counter = Counter(re.findall(r"[^\W_]+", text.casefold()))
+        significant_tokens_max_count = max(1, int(len(tokens_counter) * self.significant_percentage))
         significant_tokens = tokens_counter.most_common(significant_tokens_max_count)
         significant_tokens = {token for token, cnt in significant_tokens if cnt >= self.min_token_freq}
         
@@ -287,9 +280,7 @@ class LuhnSummarizer:
     def _getChunkRatings(self, sentence, significant_tokens):
         """ Разбиваем предложение на промежтуки и считаем их значимости. """
 
-        # tokens = LuhnSummarizer.__tokenizeSentenceLocal(sentence)
-        tokens_with_indexes = TextProcessor.tokenizeTextByWords(sentence)
-        tokens = list(tokens_with_indexes)
+        tokens = re.findall(r"[^\W_]+", sentence.casefold())
 
         chunks, masks = [], []
         in_chunk = False
@@ -348,4 +339,3 @@ class LuhnSummarizer:
         #     print("ПРОМЕЖУТОК. Значимость: {}, маска: {}, текст: {}".format(rating, mask, chunk))
         
         return rating
-

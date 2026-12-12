@@ -1,78 +1,94 @@
-# Search-system 
+# Search-system
 
-*The system of information vector search in the local network for html documents. With metrics, language definition and summarization.*
+*The system of information vector search in the local network for HTML documents. With metrics, language definition and summarization.*
 
 ### Description of the structure
 
-The system consists of two parts, a microservice and a sub-client. 
+The system consists of two parts, a microserver and a sub-client. Both are simple HTTP servers in Python. Each microserver indexes its own folder. The sub-client requests all configured microservers and combines their results into a ranked list.
 
-Both are simple http servers in python. One sub-client is hosted on the main computer and sends requests to all microservers, which can be located not only on the local network, but also on the Internet. 
+### Quick start
 
-Each microserver stores a certain number of documents and responds to search queries. The search is vector-based, microservers accept only format requests that are created by the sub-client.
+With Python 3.10 or newer, run the following command from the root of the project:
+
+```
+python -B start.py --demo --open
+```
+
+This starts the two servers and opens http://127.0.0.1:13000/site/ in your browser. Stop both with Ctrl+C. No models, services or additional Python packages are required for this mode. If a port is busy, choose another pair with `--micro-port 3001 --port 13001`.
 
 > [!TIP]
-> The sub-client has endpoints that can be accessed from the client written on top. 
+> Try `протокол TCP`, then select «Все слова в одном документе». The supplied collection gives seven results with any word and three with both. Open **TCP** to read its text or expand «Сводка и совпадения» to see the terms, summaries and language estimates. Try `rete neurale` with both words to find **Rete neurale artificiale**.
 
-Subclient server is a kind of layer between a custom client and microservers, which has its own graphical interface with useful things such as metrics, language definition, summarization, voice input and other.
-
-![Subclient interface](docs/img/image_2023-12-20_00-29-15.png)
-<div style="text-align: center;">Picture 1. example subclient interface with filled data (russian language).</div> 
+`--demo` reads the 20 Russian and Italian training articles already included in this repository. They demonstrate the search, not accuracy against an independent test set. The examples on the website are only shown in this mode.
 
 ### Start microserver
 
-To work, it is enough to run one microserver. To do this, copy the folder containing the code to the directory you need and run the code with the command:
+For your own collection, use `python -B start.py --documents "path/to/folder" --open`. Alternatively, put UTF-8 `.html` and `.htm` files into `microserver/documents` and run `python -B start.py --open`. The folder is local and ignored by Git. Empty folders are valid. No example documents are added to a user's index.
+
+You can also start the two processes separately, in different terminals:
 
 ```
-cd ./microserver
-python3 main.py
-``` 
+cd microserver
+python -B main.py
+```
 
-At this stage, the microserver runs an http server to respond to requests and a web-crawler to index the contents of the `./microserver/documents` folder. The web-crawler builds search images for html files contained in this directory, and also fills the dictionary with found tokens, calculates search weights (TF-IDF). 
+The microserver reads subdirectories, skips invalid UTF-8 and files larger than 4 MiB, and checks for additions, changes (size or modification timestamp) and removals every 10 seconds. The search continues on the last complete snapshot until a new one is ready. The normal server builds this index in memory, leaving the old crawler's SQLite database and dictionaries untouched. It is intended for small research collections that fit into memory.
 
-The dictionary is based on json format and contains different info about every file and all files in common.
+A document is represented by a normalized vector. For each term we use `TF = 1 + ln(count)`, `IDF = 1 + ln((N + 1) / (df + 1))`. The cosine uses the **whole document**, not just the dimensions present in the request. Therefore two documents matching a one-word query can receive different scores. Tokens are case-insensitive words or numbers; Russian ё is folded into е. No stemming or phrase matching is assumed.
+
+Microserver endpoints:
+
+1. `GET /status` returns the number of indexed and skipped files.
+2. `GET /documents` returns a list of indexed paths. Use the URL-encoded path to read a document. The reader shows its text, not scripts or other embedded resources.
+3. `GET /search?request_content=TCP&mode=any` returns a JSON list. Use `mode=all` to require every term. The query must have 1–256 characters and at least one word or number.
+
+### Start subclient
+
+```
+cd subclient
+python -B main.py
+```
+
+Open http://127.0.0.1:13000/site/. The web interface works without external scripts or fonts. Voice input, if supported, is optional; the browser may send audio to its speech recognition service **only when you invoke it**. You can type instead.
+
+By default the launcher connects one local node. To experiment with multiple nodes, run a second microserver on another port and point a separately started sub-client to both:
+
+```
+python -B microserver/main.py --port 3000 --demo
+python -B microserver/main.py --port 3001 --documents "path/to/another/folder"
+python -B subclient/main.py --micro-port 3000 --micro-port 3001
+```
+
+For a fixed list of servers, edit `SERVERS` in `subclient/variables.py` and run the sub-client without port overrides. The sub-client uses the same `/search` and `/status` conventions. Each result includes the source server. Scores are local to that server's corpus; repeated documents on different nodes remain separate results. A missing server is shown in the interface and in `X-Available-Servers` / `X-Total-Servers`. No matches give `200 []`; no responding node gives `503`. Malformed searches give `400`.
 
 > [!WARNING]
-> The crawler automatically adds information to the dictionary and database, and removes it from there when adding and deleting files from the previously mentioned directory. If the server is unstable (constantly switching on and off during indexing), the crawler may get something wrong and require a complete cleaning of the database `documents.db` and the dictionary (deleting all character files and clearing information from `./server_dictionary/common_info.json`).
+> Both servers listen on loopback by default. There is no access control or encryption. Only index files you intend to make readable by local users. Do not expose the research servers to the Internet.
 
-The crawler automatically indexes the files every specified period of time in the `variables.py` file. You can also set the time in the file after which the information about the file is considered outdated.
+### Metrics
 
-The global variables used in the program are described in files.
+Mark the relevant documents in the visible ranking. Unmarked documents count as non-relevant. Enter the total number of relevant items **in the whole test collection for the current filter**, if known. Recall, F1, average precision, R-precision and the 11-point interpolated precision curve require this number. P@10 divides by ten even for a shorter result list. The labels are not inferred from cosine scores.
 
-Database states have been entered for asynchronous operation of the crawler and the http-server. During the recording of data by the crawler, the database is unavailable for search queries. more about crewler in `crawler.py`
+For example, mark only the first of three results and enter two relevant documents in the collection. Precision is 1/3, recall is 1/2, and F1 is 0.4. This is an example of judging results, not a quality claim for the corpus.
 
-Description of http requests received by the microserver:
-
-1. http://localhost:3000/documents – allows you to receive documents from a microserver;
-2. http://localhost:3000/search?request_content=“request” – searches for the string specified in the request_content parameter (in the example, such a string is “request").
-
-Since the system is designed for local networks, there is no proxy system for documents. It implies that the system users have direct access to microservers. When working with the system's website, the user can click on links to documents that use the address of the microserver on which this file is stored as the host address, and not the address of the subclient.
-
-### Start subclient 
-
-If you have a running microserver, then you can run a subclient with:
+### Tests
 
 ```
-cd ./subclient
-python3 main.py
-```  
+python -B -m unittest -v test_search
+```
 
-A custom http-server is used to search for documents in the system and gain access to the site. All available variables are in the file `variables.py`. 
+The tests use temporary files and the bundled articles. They start the actual HTTP processes on local ports and check ranking, encoding, changes to the corpus, two-node search and unavailable servers.
 
-> [!TIP]
-> In this file u need to specify microservers as in example. 
+### Research methods
 
-The subclient supports two endpoints:
+The default runtime reuses the n-gram and alphabet methods, sentence extraction and Luhn summarization described below, with a simple sentence splitter. Keywords are the highest-weight terms of at least four characters. The original database crawler, neural model and spaCy keyword method remain research components, not dependencies of the local search. They require their own training data and environment (Keras, NumPy, Matplotlib or spaCy, spaCy-KE and language models as applicable). The neural field is empty when no model runs. The estimates compare **Russian and Italian only**, not general language identification.
 
-1. http://localhost:13000/site/ – allows you to access the subclient website; 
-2. http://localhost:13000/search?request_content=“request” – searches for the string specified in the request_content parameter (in the example, such a string is “request").
+The illustration below shows the original interface described in the research report.
 
-The subclient compiles metrics based on microservers responses to user-created queries. However, metrics are compiled exclusively on the sub-clients website and there is no endpoint API for interacting with them. The whole logic of compiling metrics is in the `index.js` file. The sub-client sends requests to all microservers. And those, in turn, accept them and create answers to them.
-
-In order to calculate metrics, it is not enough to know which of the received documents are relevant, you also need to know how many relevant documents are in the database. So this functionality is intended only for the system developer, and only for test samples of documents where the analysis is carried out and the values necessary for calculations are known.
+![Original subclient interface](docs/img/image_2023-12-20_00-29-15.png)
 
 ## About language detection methods
 
-Correct file changes are required to train the system. `microserver/variables.py` (when adding languages, use the same order for all variables associated with this process – `ALLOWED_DEICTIONARY`, `LANGUAGES_TO_DEFINE`, `LANGUAGES_ALPHABETS`). It is also possible to configure recognition methods using variables in this file. 
+Correct file changes are required to train the system. `microserver/variables.py` (when adding languages, use the same order for all variables associated with this process - `ALLOWED_DICTIONARY`, `LANGUAGES_TO_DEFINE`, `LANGUAGES_ALPHABETS`). It is also possible to configure recognition methods using variables in this file.
 
 In addition to changing variables, training also requires a test sample of documents, which must be placed in the `documents_for_language_definer/documents_sources/*lang*/*source_doc_name*.html directory`. Each text should be in its own language directory, it is recommended to use the same number of texts of the same size for all languages.
 
@@ -94,7 +110,7 @@ Before training the neural network, data is processed and prepared. Each text fo
 
 ## About summarizers 
 
-In order for the abstract to be compiled inside the system, calls to each method were added to the web crawler. The system creates an abstract for each document in the system and stores the results of abstracting for each method in the document search image.
+The research crawler stores the result of each summarizer in the document search image.
 
 #### Sentence Extraction method
 
@@ -104,7 +120,7 @@ This method is an extractive text abstracting method and relates to machine lear
 
 Today, when large linguistic corpora are available, the meaning of `tf-idf`, which arose in the search for information, can be successfully used to identify the keywords of the text.
 
-Enclosures were used in the form of the `spacy` library and its modules, when adding any language to the system, it is necessary to add the corresponding module for the space module. The system was tested on the modules `“ru_core_news_lg”`, `“it_cors_news_lg"`. Please note that the system will not work with languages that do not have the `“lang_cors_news_lg"` module.
+Enclosures were used in the form of the `spacy` library and its modules, when adding any language to the system, it is necessary to add the corresponding module for the space module. The system was tested on the modules `“ru_core_news_lg”`, `“it_core_news_lg"`. Please note that the system will not work with languages that do not have the `“lang_core_news_lg"` module.
 
 #### Modified Luna method
 
@@ -115,7 +131,3 @@ The modification, unlike the sentence extraction method, consists in splitting t
 # Conclusion 
 
 If you want to develop the system or use it, please contact us by mail <eldarpoplauski111@gmail.com>
-
-
-
-

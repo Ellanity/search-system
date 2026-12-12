@@ -465,7 +465,7 @@ class WebСrawler:
             char = lexem[0]
             current_server_dictionary_part = char + ".json" #os.path.join(self.__working_directory, SERVER_DICTIONARY_DIRECTORY_URL, char + ".json")
             # make structure for this word
-            if lexem is " " or lexem is "":
+            if lexem in (" ", ""):
                 continue
             if lexem in server_dictionary_parts[current_server_dictionary_part]:
                 server_dictionary_parts[current_server_dictionary_part][lexem]["count"] += search_image_document["dict_of_lexems"][lexem]["count"]
@@ -513,7 +513,7 @@ class WebСrawler:
             char = lexem[0]
             current_server_dictionary_part = char + ".json" #os.path.join(self.__working_directory, SERVER_DICTIONARY_DIRECTORY_URL, char + ".json")
             # make structure for this word
-            if lexem is " " or lexem is "":
+            if lexem in (" ", ""):
                 continue
             if lexem in server_dictionary_parts[current_server_dictionary_part]:
                 server_dictionary_parts[current_server_dictionary_part][lexem]["count"] = \

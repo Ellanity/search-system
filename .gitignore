@@ -1,3 +1,5 @@
 .vscode/*
 .idea/*
 microserver/server_dictionary/common_info.json
+__pycache__/
+*.py[cod]

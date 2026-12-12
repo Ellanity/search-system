@@ -1,123 +1,100 @@
 # custom modules
-from variables import SERVER_ADDRESS, CRAWLER_TIMESPAN_SEC, WORKING_DIRECTORY, DOCUMENTS_DIRECTORY_URL  
-from crawler import WebСrawler
-from searcher import Searcher
+from searcher import Searcher, SOURCES, tokens
+from variables import CRAWLER_TIMESPAN_SEC, HOST, HTTP_PORT
+
 # standard modules
-import http.server
-import urllib.parse
-import asyncio
+from argparse import ArgumentParser
+from functools import partial
+from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
+from urllib.parse import parse_qs, unquote, urlsplit
+import json
 
 
-# Main app class
-class App:
-    
-    def __init__(self):
-        self.crawler = WebСrawler()
-        self.searcher = Searcher()
-                
-    ### command to start Crawler
-    def crawlerRun(self) -> None:
-        if self.crawler.current_state == "wait":
-            self.crawler.start()
+class SearchHandler(BaseHTTPRequestHandler):
+    def __init__(self, *args, searcher, **kwargs):
+        self.searcher = searcher
+        super().__init__(*args, **kwargs)
 
-    ### command to start Searcher 
-    def searcherRun(self, request_content) -> str:
-        result = ""
-        # check if crawler doesn't touch database now
-        if self.crawler.current_state == "wait":
-            result = self.searcher.search(request_content)
-        return result
+    def send(self, data, content_type="application/json"):
+        data = data.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
 
-# Custom handler class (for the search and other requests)
-class SearchHandler(http.server.SimpleHTTPRequestHandler):
-    def __init__(self, *args, app=None, **kwargs):
-        self.__app = app
-        super().__init__(*args, directory=WORKING_DIRECTORY, **kwargs)
-    
-    # GET method
+    def log_request(self, code="-", size="-"):
+        # Do not log queries or local document names.
+        self.log_message("%s %s", self.command, code)
+
     def do_GET(self):
+        url = urlsplit(self.path)
+        path = unquote(url.path)
+        images, _, _, skipped = self.searcher.snapshot
 
-        ### search api endpoint
-        if self.path.startswith("/search?request_content="):
-
-            # get url path and params
-            parsed_url = urllib.parse.urlparse(self.path)
-            query_params = urllib.parse.parse_qs(parsed_url.query)
-            
-            # check if search request_content (string to search) is not empty
-            if "request_content" in query_params:
-                request_content = query_params["request_content"][0]
-                result = self.perform_search(request_content)
-                
-                # check that the Searcher engine will return a string answer
-                if result == None or type(result) != str or len(result) <= 0 or result == "":
-                    self.send_error(503, "Service Unavailable")
-
-                self.send_response(200)
-                self.send_header("Content-type", "application/json")
-                self.end_headers()
-                self.wfile.write(result.encode("utf-8"))
-            # can not parse request content
-            else:
-                self.send_error(400, "Bad Request")
-        
-        ### documents api endpoint
-        elif self.path.startswith(f"/{DOCUMENTS_DIRECTORY_URL}/"):
-            super().do_GET()    
-           
+        if path == "/search":
+            params = parse_qs(url.query)
+            request = params.get("request_content", [""])[0].strip()
+            mode = params.get("mode", ["any"])[0]
+            if not 0 < len(request) <= 256 or not tokens(request) or mode not in ("any", "all"):
+                return self.send_error(400, "Invalid query")
+            self.send(self.searcher.search(request, mode))
+        elif path == "/status":
+            self.send(json.dumps({"documents": len(images), "skipped": skipped,
+                                  "demo": self.searcher.directory == SOURCES}))
+        elif path in ("/documents", "/documents/"):
+            self.send(json.dumps(list(images), ensure_ascii=False))
+        elif path.startswith("/documents/") and path[1:] in images:
+            # Serve only the indexed text, never arbitrary local files or active HTML.
+            image = images[path[1:]]
+            title = escape(image.title)
+            paragraphs = "".join("<p>" + escape(line) + "</p>" for line in image.text.splitlines())
+            self.send('<!doctype html><meta charset="utf-8"><meta name="viewport" '
+                      'content="width=device-width, initial-scale=1">'
+                      f"<title>{title}</title><main><h1>{title}</h1>{paragraphs}</main>", "text/html")
         else:
-            self.send_error(404, "Not found") 
-        
-        """
-        ### favicon api endpoint
-        elif self.path == "/favicon.ico":
-            self.send_response(200)
-            self.send_header("Content-type", "image/x-icon")
-            self.end_headers()
-            self.wfile.write(load_binary("/favicon.icon"))
-        """
-
-    # Searcher call:
-    def perform_search(self, request_content):
-        return self.__app.searcherRun(request_content.lower())
+            self.send_error(404)
 
 
-# Define a crawler async coroutine that runs every 
-# time period specified in the variables (default 10 mins)
-async def runCrawler(app: App):
-    while True:
-        print("Crawler is running...")
-        app.crawlerRun()
-        print("Crawler done...")
-        # Wait for timespan
-        await asyncio.sleep(CRAWLER_TIMESPAN_SEC)  
+def runCrawler(searcher, stop):
+    while not stop.wait(CRAWLER_TIMESPAN_SEC):
+        try:
+            searcher.refresh()
+        except OSError as error:
+            print("Could not refresh the index:", error)
 
-mainApp = App()
 
-# ### async HTTP server logic ### #
-    
-from socketserver import ThreadingMixIn, TCPServer
-from concurrent.futures import ThreadPoolExecutor
+def main():
+    parser = ArgumentParser(description="Index a folder of local UTF-8 HTML documents")
+    parser.add_argument("--port", type=int, default=HTTP_PORT)
+    folders = parser.add_mutually_exclusive_group()
+    folders.add_argument("--documents", help="Use an existing folder instead of microserver/documents")
+    folders.add_argument("--demo", action="store_true", help="Use the bundled RU/IT training files")
+    args = parser.parse_args()
+    searcher = Searcher(SOURCES if args.demo else args.documents)
+    if args.documents and not searcher.directory.is_dir():
+        parser.error("The selected documents folder does not exist.")
+    if not args.documents:
+        searcher.directory.mkdir(exist_ok=True)
 
-# Mixin class to make TCPServer work with asyncio
-class AsyncTCPServer(ThreadingMixIn, TCPServer):
-    pass
+    stop = Event()
+    with ThreadingHTTPServer((HOST, args.port), partial(SearchHandler, searcher=searcher)) as server:
+        thread = Thread(target=runCrawler, args=(searcher, stop), daemon=True)
+        thread.start()
+        print(f"Microserver: http://{HOST}:{args.port} | {len(searcher.snapshot[0])} documents", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            stop.set()
+            thread.join(timeout=2)
 
-# Create a ThreadPoolExecutor for running the HTTP server
-executor = ThreadPoolExecutor(max_workers=1)
 
-# Create an HTTP server instance
-httpd = AsyncTCPServer(SERVER_ADDRESS, lambda *args, **kwargs: SearchHandler(*args, app=mainApp, **kwargs))
-
-# Start the HTTP server using ThreadPoolExecutor
-http_server_task = executor.submit(httpd.serve_forever)
-
-# Start the async function in the event loop
-async def main():
-    await asyncio.gather(
-        runCrawler(mainApp),
-    )
-
-# Run http server 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()

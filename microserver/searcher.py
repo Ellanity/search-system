@@ -1,153 +1,216 @@
-from database import DatabaseDocuments
-from variables import *
+# custom modules
+from language_definer import DefinerAlphabetMethod, DefinerNGrammsMethod
+from summarizer import LuhnSummarizer, SummarizerClassicSummary
+from variables import (WORKING_DIRECTORY, DOCUMENTS_DIRECTORY_URL, LANGUAGES_TO_DEFINE,
+                       DOCUMENTS_FOR_DEFINER_DIRECTORY_URL, DOCUMENTS_FOR_DEFINER_SOURCES_DIRECTORY_URL)
 
+# standard modules
+from collections import Counter
+from dataclasses import dataclass
+from html.parser import HTMLParser
+from math import log, sqrt
+from pathlib import Path
 import json
 import re
-import os
-from math import sqrt
+import unicodedata
+
+
+SOURCES = Path(WORKING_DIRECTORY, DOCUMENTS_FOR_DEFINER_DIRECTORY_URL,
+               DOCUMENTS_FOR_DEFINER_SOURCES_DIRECTORY_URL)
+MAX_DOCUMENT_SIZE = 4 * 1024 * 1024
+
+
+def tokens(text):
+    text = unicodedata.normalize("NFC", text).casefold().replace("ё", "е")
+    return re.findall(r"[^\W_]+", text)
+
+
+class HTMLDocument(HTMLParser):
+    """Keep visible text only. Do not fetch or render embedded resources."""
+    hidden = {"script", "style", "noscript", "template", "svg"}
+    blocks = {"p", "div", "section", "li", "br", "hr", "h1", "h2", "h3", "h4", "tr"}
+
+    def __init__(self, path):
+        super().__init__()
+        self.title = []
+        self.lines = []
+        self.in_title = False
+        self.skip = 0
+        with path.open("rb") as source:
+            data = source.read(MAX_DOCUMENT_SIZE + 1)
+        if len(data) > MAX_DOCUMENT_SIZE:
+            raise ValueError("Document too large")
+        self.feed(data.decode("utf-8-sig"))
+        self.close()
+        self.title = " ".join("".join(self.title).split()) or path.stem
+        self.text = "\n".join(" ".join(line.split()) for line in
+                              "".join(self.lines).splitlines() if line.strip())
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.hidden:
+            self.skip += 1
+        elif tag == "title":
+            self.in_title = True
+        elif tag in self.blocks or tag in {"th", "td"}:
+            self.lines.append("\n" if tag in self.blocks else " ")
+
+    def handle_endtag(self, tag):
+        if tag in self.hidden and self.skip:
+            self.skip -= 1
+        elif tag == "title":
+            self.in_title = False
+        elif tag in self.blocks:
+            self.lines.append("\n")
+
+    def handle_data(self, data):
+        if not self.skip:
+            (self.title if self.in_title else self.lines).append(data)
+
+
+@dataclass(frozen=True)
+class SearchImage:
+    title: str
+    text: str
+    counts: Counter
+    language_defined: dict
+    summaries: dict
+
+
+def ngrams(text):
+    return DefinerNGrammsMethod.createNGramsProfileForText(" ".join(tokens(text)))[:300]
+
+
+def languageProfiles():
+    profiles = {}
+    for language in LANGUAGES_TO_DEFINE:
+        for path in sorted((SOURCES / language).glob("*.html")):
+            try:
+                profile = ngrams(HTMLDocument(path).text)
+            except (OSError, ValueError):
+                continue
+            if profile:
+                profiles[path] = (language, profile)
+    return profiles
+
+
+def languageOf(text, profiles):
+    profile = ngrams(text)
+    distances = {}
+    for language, sample in profiles.values():
+        distance = DefinerNGrammsMethod.profileDistance(profile, sample)
+        distances[language] = min(distance, distances.get(language, distance))
+    nearest = ""
+    if profile and distances:
+        best = min(distances.values())
+        if best < len(profile) ** 2 and list(distances.values()).count(best) == 1:
+            nearest = min(distances, key=distances.get)
+    return {"by_ngramms_method": nearest,
+            "by_alphabet_method": DefinerAlphabetMethod.define(text),
+            "by_neural_network_method": ""}
+
+
+def makeImage(path, profiles):
+    doc = HTMLDocument(path)
+    counts = Counter(tokens(doc.title + " " + doc.text))
+    paragraphs = [re.split(r"(?<=[.!?])\s+", line) for line in doc.text.splitlines()]
+    substantive = [[sentence for sentence in line if len(sentence.split()) >= 4]
+                   for line in paragraphs]
+    classic = SummarizerClassicSummary.sentenceExtraction(
+        [line for line in substantive if line] or paragraphs)
+    luhn = LuhnSummarizer()(doc.text, target_sentences_count=3)
+    summaries = {
+        "summarizer_classic_summary": [s[:450] for s in classic[:3]],
+        "summarizer_ml_summary_result": [luhn[:1200]] if luhn else []
+    }
+    return SearchImage(doc.title[:250], doc.text, counts, languageOf(doc.text, profiles), summaries)
+
+
+def vector(counts, idf):
+    weights = {term: (1 + log(count)) * idf.get(term, 1)
+               for term, count in counts.items()}
+    norm = sqrt(sum(w * w for w in weights.values()))
+    return {term: weight / norm for term, weight in weights.items()}
+
+
+def fragment(text, terms):
+    # Show the sentence with the greatest coverage of distinct query terms.
+    best = ""
+    coverage = 0
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", text):
+        found = terms.intersection(tokens(sentence))
+        if len(found) > coverage:
+            coverage = len(found)
+            best = sentence
+            if coverage == len(terms):
+                break
+    if not best:
+        return text[:240].strip()
+    first = next((m.start() for m in re.finditer(r"[^\W_]+", best)
+                  if terms.intersection(tokens(m.group()))), 0)
+    start = max(0, first - 64)
+    return ("…" if start else "") + best[start:start + 240] + ("…" if len(best) > start + 240 else "")
 
 
 class Searcher:
-    def __init__(self):
-        self.__init_system_variables__()
-        self.__database = DatabaseDocuments() 
-        # documents data
-        self.documets_from_db = []
-        self.documets_search_images = {}
+    """One writer, many readers. An incomplete crawl never replaces a live index."""
 
-    def __reinit_variables__(self):
-        self.documets_from_db = []
-        self.documets_search_images = {}
-        
-    def __init_system_variables__(self):
-        # check variables
-        if not WORKING_DIRECTORY: 
-            raise Exception("Can not find variable WORKING_DIRECTORY")
-        if not SEARCH_IMAGES_DOCUMENTS_DIRECTORY_URL: 
-            raise Exception("Can not find variable SEARCH_IMAGES_DOCUMENTS_DIRECTORY_URL")
-        if not ALLOWED_DICTIONARY: 
-            raise Exception("Can not find variable ALLOWED_DICTIONARY")
-        if not DELIMETERS_OF_TEXT: 
-            raise Exception("Can not find variable DELIMETERS_OF_TEXT")
-        if not SERVER_DICTIONARY_DIRECTORY_URL: 
-            raise Exception("Can not find variable SERVER_DICTIONARY_DIRECTORY_URL")
-        
-        self.__working_directory: str = WORKING_DIRECTORY if not None else os.getcwd()
-    
-    def __findVectorsSimilarWithRequest(self, vector_request, vectors_documents):
-        similarities_list = []
-        
-        for document in vectors_documents.keys():
-            similarity = self.__calculateSimilarityOfVectors(vector_request, vectors_documents[document])
-            if similarity != 0:
-                similarities_list.append({
-                    "document": document, 
-                    "similarity": similarity,
-                    "weights": vectors_documents[document],
-                    "language_defined": self.documets_search_images[document]["language_defined"],
-                    "summarizers": self.documets_search_images[document]["summarizers"]
-                })
-        
-        return similarities_list
-    
-    # https://ru.wikipedia.org/wiki/%D0%92%D0%B5%D0%BA%D1%82%D0%BE%D1%80%D0%BD%D0%B0%D1%8F_%D0%BC%D0%BE%D0%B4%D0%B5%D0%BB%D1%8C
-    # https://fkn.ktu10.com/?q=node/9828
-    def __calculateSimilarityOfVectors(self, vector_request, vector_document):
-        lexems = vector_request.keys()
-        # scalar
-        def scalarFunc(vector_request, vector_document, lexems):
-            answer_scalar = 0 
-            for lexem in lexems:
-                answer_scalar += vector_request[lexem] * vector_document[lexem]
-            return answer_scalar
-        # module
-        def moduleFunc(vector, lexems):
-            answer_module = 0
-            for lexem in lexems:
-                answer_module += vector[lexem] ** 2
-            return sqrt(answer_module)
-        # cos
-        module = (moduleFunc(vector_request, lexems) * moduleFunc(vector_document, lexems))
-        if module == 0:
-            return 0
-        similarity = scalarFunc(vector_request, vector_document, lexems) / module
-        return similarity
-    
-    def __vectorsSearchImagesDocuments(self, vector_request) -> dict:
-        # get documents from database
-        self.documets_from_db = self.__database.getDocumentAll()
-        
-        if self.documets_from_db == []:
+    def __init__(self, directory=None):
+        self.directory = Path(directory or Path(WORKING_DIRECTORY, DOCUMENTS_DIRECTORY_URL)).resolve()
+        self.profiles = languageProfiles()
+        self.signatures = None
+        self.snapshot = ({}, {}, {}, 0)
+        self.refresh()
+
+    def refresh(self):
+        # Skip links outside the collection; never modify the research database.
+        signatures = {}
+        for path in self.directory.rglob("*"):
+            if path.suffix.lower() not in {".html", ".htm"} or not path.is_file():
+                continue
+            if not path.resolve().is_relative_to(self.directory):
+                continue
+            stat = path.stat()
+            signatures[path] = (stat.st_size, stat.st_mtime_ns)
+        if signatures == self.signatures:
             return
-            
-        vectors_documents = {}
-        for document in self.documets_from_db:
-            # save image in search images of documents
-            search_image_document = self.__getSearchImageDocument(document_url=document[0], temp=False)
-            self.documets_search_images[document[0]] = search_image_document
-            
-            # save vector in vectors of documents
-            vector_document = self.__vectorSearchImageDocument(vector_request, search_image_document)
-            vectors_documents[document[0]] = vector_document
-        
-        return vectors_documents
-    
-    def __getSearchImageDocument(self, document_url, temp=False):
-        search_image_document = {}
-        try:
-            if temp:
-                search_image_document_path = os.path.join(self.__working_directory, SEARCH_IMAGES_DOCUMENTS_DIRECTORY_URL, "temp", document_url + ".json")
-            else:
-                search_image_document_path = os.path.join(self.__working_directory, SEARCH_IMAGES_DOCUMENTS_DIRECTORY_URL, document_url + ".json")
-                
-            with open(search_image_document_path, "r", encoding="utf-8") as temp_search_image_document_file:
-                json_content = temp_search_image_document_file.read()
-                search_image_document = json.loads(json_content)
-        except Exception as ex:
-            print(f"No temp search image for {document_url} | {ex}")
-        
-        return search_image_document    
-    
-    def __vectorSearchImageDocument(self, vector_request, search_image_document) -> dict:
-        # Here we can make vectors with size of all server dictionary
-        # or with size of search request contetn
-        
-        list_of_lexems = vector_request.keys()
-        
-        vector_document = {
-            lexem: 0 for lexem in list_of_lexems
-        }
-        
-        for lexem in list_of_lexems:
-            lexem_data = search_image_document["dict_of_lexems"].get(lexem)
-            if lexem_data:
-                vector_document[lexem] = search_image_document["dict_of_lexems"][lexem]["weight"]
-        
-        return vector_document
-        
-    def __vectorSearchImageRequest(self, request_content):             
-        # split text and getting words with counts        
-        # list_of_lexems = re.split(DELIMETERS_OF_TEXT, text_from_document, flags=re.IGNORECASE)
-        # list_of_lexems = [lexem for lexem in list_of_lexems if lexem != ""]
-        list_of_lexems = re.sub(r'(?:(?!\u0301)[\W\d_])+', ' ', ("".join(character for character in request_content if character in ALLOWED_DICTIONARY)))
-        list_of_lexems = [lexem for lexem in list_of_lexems.split(" ") if lexem != ""]
-    
-        vector_request = {
-            lexem: 1 for lexem in list_of_lexems
-        }
-        
-        return vector_request        
-    
-    def search(self, request_content) -> str:
-        
-        try:
-            self.__reinit_variables__()
+        old_images = self.snapshot[0]
+        images = {}
+        skipped = 0
+        for path, signature in sorted(signatures.items()):
+            name = "documents/" + path.relative_to(self.directory).as_posix()
+            if self.signatures and self.signatures.get(path) == signature and name in old_images:
+                images[name] = old_images[name]
+                continue
+            try:
+                images[name] = makeImage(path, self.profiles)
+            except (ValueError, OSError):
+                skipped += 1
+        # Smoothed document frequency also works with a single document.
+        frequencies = Counter(term for image in images.values() for term in image.counts)
+        idf = {term: 1 + log((len(images) + 1) / (count + 1))
+               for term, count in frequencies.items()}
+        vectors = {name: vector(image.counts, idf) for name, image in images.items()}
+        self.snapshot = images, vectors, idf, skipped
+        self.signatures = signatures if not skipped else None
 
-            vector_request = self.__vectorSearchImageRequest(request_content)
-            vectors_documents = self.__vectorsSearchImagesDocuments(vector_request)
-            response = self.__findVectorsSimilarWithRequest(vector_request, vectors_documents)
-        
-            return json.dumps(response, indent=4)
-        except Exception as ex: 
-            print("Searcher error: ", ex)
-            return ""
+    def search(self, request_content, mode="any"):
+        images, vectors, idf, _ = self.snapshot
+        query = vector(Counter(tokens(request_content)), idf)
+        results = []
+        for name, weights in vectors.items():
+            matched = query.keys() & weights.keys()
+            if not matched or (mode == "all" and len(matched) != len(query)):
+                continue
+            image = images[name]
+            score = sum(weight * weights.get(term, 0) for term, weight in query.items())
+            keywords = [term for term in sorted(weights, key=weights.get, reverse=True)
+                        if len(term) > 3][:8]
+            results.append({
+                "document": name, "title": image.title, "similarity": min(1, score),
+                "snippet": fragment(image.text, matched),
+                "weights": {term: weights.get(term, 0) for term in query},
+                "language_defined": image.language_defined,
+                "summarizers": {**image.summaries, "summarizer_keywords_summary_result": keywords}
+            })
+        results.sort(key=lambda doc: (-doc["similarity"], doc["document"]))
+        return json.dumps(results, ensure_ascii=False)

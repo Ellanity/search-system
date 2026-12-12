@@ -1,6 +1,5 @@
 from variables import *
 
-from nltk.tokenize import sent_tokenize, word_tokenize 
 
 import re
 import os
@@ -56,7 +55,7 @@ class TextProcessor:
         if save_paragraphs:
             text_from_document_re = re.sub("\n | \n", "\n", text_from_document_re)
             text_from_document_re = re.sub("\n+", ".\n", text_from_document_re)
-            text_from_document_re = re.sub("\.+", ".", text_from_document_re)
+            text_from_document_re = re.sub(r"\.+", ".", text_from_document_re)
 
         return text_from_document_re
     
@@ -87,7 +86,7 @@ class TextProcessor:
             input_string=text, 
             reference_string=ALLOWED_DICTIONARY)
         
-        tokens = word_tokenize(text)
+        tokens = text.split()
         
         chars_nums_dict = {}
         char_num = 1
@@ -112,14 +111,14 @@ class TextProcessor:
         return tokens_with_inedexes
     
     @staticmethod
-    def tokenizeTextByParagraphs(text: str) -> dict :\
+    def tokenizeTextByParagraphs(text: str) -> list:
     
         paragraphs_to_return = list()
         paragraphs_to_return.append([])
         paragraphs = text.split("\n")
         # print(*paragraphs[:6], sep="\n\n\n\n\n\n")
         for paragraph in paragraphs:
-            sentences = sent_tokenize(paragraph)
+            sentences = re.split(r"(?<=[.!?])\s+", paragraph)
             for sentence in sentences:
                 if len(sentence.split(" ")) <= 3:
                     continue
@@ -130,43 +129,9 @@ class TextProcessor:
         return paragraphs_to_return[:len(paragraphs_to_return) - 1]
     
     @staticmethod
-    def tokenizeTextBySentences(text: str) -> dict :
+    def tokenizeTextBySentences(text: str) -> list:
         paragraphs = TextProcessor.tokenizeTextByParagraphs(text=text)
         sentences = list()
         for paragraph in paragraphs:
             sentences.extend(paragraph) 
         return sentences
-
-
-
-""" Variant 1
-########################################################################## Variant 1
-import re
-
-def TextProcessor.keepCharactersInStringWithRegex(input_string, reference_string):
-    pattern = f"[^{reference_string.lower()}]"
-    filtered_string = re.sub(pattern, "", input_string.lower())
-    return filtered_string.lower()
-
-# remove tags and newlines from raw text
-pattern = re.compile('<.*?>')
-html_document_without_tags = re.sub(pattern, ' ', html_document_with_tags)
-text_from_document_re = TextProcessor.keepCharactersInStringWithRegex(
-    input_string=html_document_without_tags.replace('\n', ' '),
-    reference_string=ALLOWED_DICTIONARY)
-
-# print (text_from_document)
-with open("file_re.txt", "w", encoding="utf-8") as file_re:
-    file_re.write(text_from_document_re)
-
-########################################################################## Variant 2
-
-from bs4 import BeautifulSoup
-
-inner_soup = BeautifulSoup(html_document_with_tags, "html.parser")
-text_from_document_bs = inner_soup.get_text()
-
-# print(text_from_document_bs)
-with open("file_bs.txt", "w", encoding="utf-8") as file_bs:
-    file_bs.write(text_from_document_bs)
-"""

@@ -134,12 +134,12 @@ class DefinerNGrammsMethod(Definer):
                 # html_text = DefinerNGrammsMethod._getClearTextFromHtml(html_document_with_tags)
                 
                 ngrams_profiles[language][os.path.join(os.path.split(current_path)[1])] = \
-                    DefinerNGrammsMethod.__createNGramsProfileForText(html_text)
+                    DefinerNGrammsMethod.createNGramsProfileForText(html_text)
         return ngrams_profiles
 
     # create profile for got text 
     @staticmethod
-    def __createNGramsProfileForText(text): 
+    def createNGramsProfileForText(text):
         created_ngrams_list: list = []
         
         def getNgramsFromWord(word, ngram_size) -> list:
@@ -195,17 +195,11 @@ class DefinerNGrammsMethod(Definer):
     # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # # #
 
     @staticmethod
-    def __calculatingTheOutOfPlaceMeasureBetweenTwoProfiles(ngram_profile_1, ngram_profile_2):
-        distance_measure = 0
-        # ngram_profile_1 = list(ngram_profile_1)
-        # ngram_profile_2 = list(ngram_profile_2)
-        max_diff = len(ngram_profile_1)
-        for ngram in ngram_profile_1:
-            if ngram in ngram_profile_2:
-                distance_measure += abs(ngram_profile_1.index(ngram) - ngram_profile_2.index(ngram))  
-            else:
-                distance_measure += max_diff
-        return distance_measure
+    def profileDistance(ngram_profile_1, ngram_profile_2):
+        # Look up each rank once, instead of scanning both lists for each n-gram.
+        ranks = {value: index for index, value in enumerate(ngram_profile_2)}
+        return sum(abs(index - ranks[value]) if value in ranks else len(ngram_profile_1)
+                   for index, value in enumerate(ngram_profile_1))
 
     # returns dict {"path": path, "language": language_of_doc, "profile": ngrams}
     @staticmethod
@@ -220,7 +214,7 @@ class DefinerNGrammsMethod(Definer):
                         profile = json.loads(json_content)
                 #
                 if profile and type(language) == str and len(language) == 2:
-                    distance_measure = DefinerNGrammsMethod.__calculatingTheOutOfPlaceMeasureBetweenTwoProfiles(
+                    distance_measure = DefinerNGrammsMethod.profileDistance(
                         ngram_profile, profile)
                     if nearest_document == {}:
                         nearest_document = {"path":profile_path, "language":language, "profile":profile, "distance_measure":distance_measure}
@@ -233,7 +227,7 @@ class DefinerNGrammsMethod(Definer):
     # create profile for got text
     # compare it with created before profiles of tests documents
     def define(self, text: str) -> str: 
-        ngram_profile = DefinerNGrammsMethod.__createNGramsProfileForText(text)
+        ngram_profile = DefinerNGrammsMethod.createNGramsProfileForText(text)
         ngram_profiles = Definer._getProfilesDocumentsPaths("ngrams")
         nearest_document = DefinerNGrammsMethod.__findNearestNgramProfile(
             ngram_profile=ngram_profile, 
@@ -268,7 +262,6 @@ class DefinerAlphabetMethod(Definer):
         if languages_weights[result] == 0:
             return ""
         
-        print("alph: ", result)
         return result
 
 
@@ -277,14 +270,7 @@ class DefinerAlphabetMethod(Definer):
 # os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 # os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
-import numpy as np
-import keras
-from keras.layers import Dense, Embedding, LSTM
-from keras.models import model_from_json
-from keras.utils import pad_sequences, to_categorical
-
-# for charts 
-import matplotlib.pyplot as plt
+# Keep neural-network dependencies optional for ordinary search.
 
 
 # https://cloud.croc.ru/blog/about-technologies/keras-i-tensorflow-klassifikatsiya-teksta/
@@ -304,6 +290,8 @@ class DefinerNeuralNetworkMethod(Definer):
 
         @staticmethod   
         def defineTextLanguage(text: str) -> str:
+            from keras.models import model_from_json
+            from keras.utils import pad_sequences
             # create input data for prediction
             text = TextProcessor.makeClearedTextFromRawHtmlText(text)
             tokens_with_indexes = DefinerNeuralNetworkMethod.NeuralNetwork.tokenizeTextByWords(text)
@@ -392,6 +380,8 @@ class DefinerNeuralNetworkMethod(Definer):
 
         @staticmethod    
         def createNetwork():
+            import keras
+            from keras.layers import Dense, Embedding, LSTM
             # model 
             model = keras.Sequential()
             model.add(Embedding(MAX_TOKEN_INDEX, MAX_NUM_OF_TOKENS_IN_INPUT_SEQUENCE_FOR_NN))
@@ -406,6 +396,8 @@ class DefinerNeuralNetworkMethod(Definer):
 
         @staticmethod    
         def getDataForTraining() -> dict:
+            import numpy as np
+            from keras.utils import pad_sequences, to_categorical
 
             sources_docs_paths = Definer._getSourcesDocumentsPaths()
 
@@ -467,6 +459,7 @@ class DefinerNeuralNetworkMethod(Definer):
 
         @staticmethod    
         def trainNetwork(data_to_train) -> None:
+            import matplotlib.pyplot as plt
             model = DefinerNeuralNetworkMethod.NeuralNetwork.createNetwork()
 
             batch_size = 32

@@ -3,10 +3,12 @@
 ###############################################
 # The directory from which the project is 
 # launched
-WORKING_DIRECTORY=r"C:\Users\...\GitHub\search-system\subclient"
+from pathlib import Path
+
+WORKING_DIRECTORY = str(Path(__file__).resolve().parent)
 # HTTP settings
 HTTP_PORT=13000
-HOST="0.0.0.0"
+HOST="127.0.0.1"
 SERVER_ADDRESS = (HOST, HTTP_PORT)
 
 ###############################################
