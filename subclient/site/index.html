@@ -9,20 +9,48 @@
     <script src="/site/index.js" defer></script>
 </head>
 <body>
+    <a class="skip" href="#content">К результатам</a>
     <header>
+        <svg class="field" aria-hidden="true" viewBox="0 0 640 300" fill="none">
+            <defs>
+                <path id="loop" d="M104 219C-99 51 273-12 362 86S657 29 582 207 321 207 248 262 166 270 104 219Z"/>
+                <g id="band">
+                    <use href="#loop"/>
+                    <use href="#loop" transform="rotate(3 340 163)"/>
+                    <use href="#loop" transform="rotate(6 340 163)"/>
+                    <use href="#loop" transform="rotate(9 340 163)"/>
+                    <use href="#loop" transform="rotate(12 340 163)"/>
+                </g>
+            </defs>
+            <g stroke="currentColor">
+                <use href="#band"/>
+                <use href="#band" transform="rotate(15 340 163)"/>
+                <use href="#band" transform="rotate(30 340 163)"/>
+                <use href="#band" transform="rotate(45 340 163)"/>
+                <use href="#band" transform="rotate(60 340 163)"/>
+                <use href="#band" transform="rotate(75 340 163)"/>
+            </g>
+        </svg>
         <div class="wrap header-row">
             <a href="/site/"><img src="/site/imgs/search-icon.svg" alt="Search System" width="148"></a>
             <button id="status" type="button" title="Проверить подключение к узлам">Проверка индекса…</button>
         </div>
-    </header>
-    <main class="wrap">
-        <h1>Поиск по документам</h1>
-        <form role="search" id="search_form">
+        <form role="search" id="search_form" class="wrap">
+            <h1>Поиск по документам<span aria-hidden="true">.</span></h1>
             <div class="search-line">
-                <input type="search" id="search_input" placeholder="Слова или фрагмент текста"
+                <svg class="lens" aria-hidden="true" viewBox="0 0 24 24">
+                    <circle cx="10" cy="10" r="7.5"/><path d="m16 16 6 6"/>
+                </svg>
+                <input type="search" id="search_input" placeholder="Введите запрос" aria-keyshortcuts="/"
                        autocomplete="off" aria-label="Поисковый запрос" maxlength="256" required>
-                <button type="button" id="voice" hidden title="Голосовой запрос (служба браузера)">Диктовать</button>
-                <button id="submit" type="submit">Найти</button>
+                <kbd aria-hidden="true">/</kbd>
+                <button type="button" id="voice" hidden aria-label="Голосовой запрос" title="Голосовой запрос (служба браузера)">
+                    <svg aria-hidden="true" viewBox="0 0 24 24">
+                        <rect x="9" y="2" width="6" height="13" rx="3"/>
+                        <path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8"/>
+                    </svg>
+                </button>
+                <button id="submit" type="submit">Найти <span aria-hidden="true">↗</span></button>
             </div>
             <div class="tools">
                 <label><input type="checkbox" id="all"> Все слова в одном документе</label>
@@ -33,11 +61,14 @@
                 </div>
             </div>
         </form>
+    </header>
+    <main class="wrap">
         <p id="notice" role="status" hidden></p>
         <div class="workspace">
             <section aria-labelledby="heading">
                 <div class="results-heading">
-                    <h2 id="heading" aria-live="polite">Введите запрос для поиска</h2>
+                    <h2 id="heading" aria-live="polite">Как искать</h2>
+                    <a id="judge" href="#metrics" hidden>Оценка</a>
                     <label id="filter" hidden>Язык
                         <select id="language">
                             <option value="">Все языки</option>
@@ -47,15 +78,37 @@
                         </select>
                     </label>
                 </div>
-                <div id="content"></div>
+                <div id="guide">
+                    <div>
+                        <strong>По словам</strong>
+                        <p>Введите несколько слов. Сначала появятся документы, наиболее близкие к запросу.</p>
+                    </div>
+                    <div>
+                        <strong>По пересечению</strong>
+                        <p>Включите «Все слова», чтобы оставить только документы, где есть каждое слово запроса.</p>
+                    </div>
+                    <div>
+                        <strong>С оценкой качества</strong>
+                        <p>Отметьте подходящие документы, чтобы измерить точность выдачи и рассчитать F1.</p>
+                    </div>
+                </div>
+                <div id="content" tabindex="-1"></div>
+                <button id="more" type="button" hidden></button>
             </section>
-            <aside id="metrics" hidden>
-                <h2>Качество выдачи</h2>
+            <aside id="metrics" tabindex="-1" hidden>
+                <div class="panel-title">
+                    <h2>Качество выдачи</h2>
+                    <a href="#search_form" aria-label="Вернуться к поиску">↑</a>
+                </div>
+                <figure id="distribution">
+                    <figcaption id="distribution-title">Сходство по рангу</figcaption>
+                    <svg viewBox="0 0 280 42" role="img" aria-labelledby="distribution-title" id="bars"></svg>
+                </figure>
                 <p>Отметьте подходящие документы. Неотмеченные считаются нерелевантными.</p>
                 <label for="total">Всего релевантных в коллекции</label>
                 <input type="number" id="total" min="1" step="1" placeholder="Если известно">
                 <p id="warning" role="status" hidden></p>
-                <dl id="scores"></dl>
+                <dl id="scores" aria-live="polite"></dl>
                 <div id="graph" hidden>
                     <strong>Точность и полнота</strong>
                     <svg role="img" aria-label="Интерполированная точность при 11 уровнях полноты"

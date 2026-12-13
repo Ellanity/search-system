@@ -5,7 +5,9 @@ from variables import (WORKING_DIRECTORY, DOCUMENTS_DIRECTORY_URL, LANGUAGES_TO_
                        DOCUMENTS_FOR_DEFINER_DIRECTORY_URL, DOCUMENTS_FOR_DEFINER_SOURCES_DIRECTORY_URL)
 
 # standard modules
-from collections import Counter
+from collections import Counter, defaultdict
+from heapq import nlargest
+from typing import NamedTuple
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from math import log, sqrt
@@ -74,10 +76,21 @@ class SearchImage:
     counts: Counter
     language_defined: dict
     summaries: dict
+    sentences: list
+    positions: dict
+
+
+class Index(NamedTuple):
+    images: dict
+    vectors: dict
+    idf: dict
+    skipped: int
+    documentsByWord: dict
+    keywords: dict
 
 
 def ngrams(text):
-    return DefinerNGrammsMethod.createNGramsProfileForText(" ".join(tokens(text)))[:300]
+    return DefinerNGrammsMethod.createNGramsProfileForText(" ".join(tokens(text)), limit=300)
 
 
 def languageProfiles():
@@ -89,7 +102,8 @@ def languageProfiles():
             except (OSError, ValueError):
                 continue
             if profile:
-                profiles[path] = (language, profile)
+                ranks = {term: rank for rank, term in enumerate(profile)}
+                profiles[path] = (language, ranks)
     return profiles
 
 
@@ -111,8 +125,16 @@ def languageOf(text, profiles):
 
 def makeImage(path, profiles):
     doc = HTMLDocument(path)
-    counts = Counter(tokens(doc.title + " " + doc.text))
+    counts = Counter(tokens(doc.title))
     paragraphs = [re.split(r"(?<=[.!?])\s+", line) for line in doc.text.splitlines()]
+    # Store the sentence number once per term, not once per occurrence.
+    sentences = [line for paragraph in paragraphs for line in paragraph]
+    positions = defaultdict(list)
+    for index, sentence in enumerate(sentences):
+        words = tokens(sentence)
+        counts.update(words)
+        for word in set(words):
+            positions[word].append(index)
     substantive = [[sentence for sentence in line if len(sentence.split()) >= 4]
                    for line in paragraphs]
     classic = SummarizerClassicSummary.sentenceExtraction(
@@ -122,7 +144,8 @@ def makeImage(path, profiles):
         "summarizer_classic_summary": [s[:450] for s in classic[:3]],
         "summarizer_ml_summary_result": [luhn[:1200]] if luhn else []
     }
-    return SearchImage(doc.title[:250], doc.text, counts, languageOf(doc.text, profiles), summaries)
+    return SearchImage(doc.title[:250], doc.text, counts, languageOf(doc.text, profiles),
+                       summaries, sentences, dict(positions))
 
 
 def vector(counts, idf):
@@ -132,19 +155,19 @@ def vector(counts, idf):
     return {term: weight / norm for term, weight in weights.items()}
 
 
-def fragment(text, terms):
-    # Show the sentence with the greatest coverage of distinct query terms.
-    best = ""
-    coverage = 0
-    for sentence in re.split(r"(?<=[.!?])\s+|\n", text):
-        found = terms.intersection(tokens(sentence))
-        if len(found) > coverage:
-            coverage = len(found)
-            best = sentence
-            if coverage == len(terms):
-                break
-    if not best:
-        return text[:240].strip()
+def fragment(image, terms):
+    # Choose the earliest sentence with maximum coverage. For a one-term
+    # query only the first occurrence matters, even in very long documents.
+    if len(terms) == 1:
+        indices = image.positions.get(next(iter(terms)))
+        if not indices:
+            return image.text[:240].strip()
+        best = image.sentences[indices[0]]
+    else:
+        coverage = Counter(index for term in terms for index in image.positions.get(term, ()))
+        if not coverage:
+            return image.text[:240].strip()
+        best = image.sentences[min(coverage, key=lambda index: (-coverage[index], index))]
     first = next((m.start() for m in re.finditer(r"[^\W_]+", best)
                   if terms.intersection(tokens(m.group()))), 0)
     start = max(0, first - 64)
@@ -158,7 +181,7 @@ class Searcher:
         self.directory = Path(directory or Path(WORKING_DIRECTORY, DOCUMENTS_DIRECTORY_URL)).resolve()
         self.profiles = languageProfiles()
         self.signatures = None
-        self.snapshot = ({}, {}, {}, 0)
+        self.snapshot = Index({}, {}, {}, 0, {}, {})
         self.refresh()
 
     def refresh(self):
@@ -171,7 +194,7 @@ class Searcher:
                 continue
             stat = path.stat()
             signatures[path] = (stat.st_size, stat.st_mtime_ns)
-        if signatures == self.signatures:
+        if signatures == self.signatures and not self.snapshot.skipped:
             return
         old_images = self.snapshot[0]
         images = {}
@@ -186,28 +209,38 @@ class Searcher:
             except (ValueError, OSError):
                 skipped += 1
         # Smoothed document frequency also works with a single document.
-        frequencies = Counter(term for image in images.values() for term in image.counts)
-        idf = {term: 1 + log((len(images) + 1) / (count + 1))
-               for term, count in frequencies.items()}
+        postings = defaultdict(set)
+        for name, image in images.items():
+            for term in image.counts:
+                postings[term].add(name)
+        idf = {term: 1 + log((len(images) + 1) / (len(names) + 1))
+               for term, names in postings.items()}
         vectors = {name: vector(image.counts, idf) for name, image in images.items()}
-        self.snapshot = images, vectors, idf, skipped
-        self.signatures = signatures if not skipped else None
+        keywords = {name: nlargest(8, (term for term in weights if len(term) > 3), key=weights.get)
+                    for name, weights in vectors.items()}
+        self.snapshot = Index(images, vectors, idf, skipped, dict(postings), keywords)
+        self.signatures = signatures
 
     def search(self, request_content, mode="any"):
-        images, vectors, idf, _ = self.snapshot
-        query = vector(Counter(tokens(request_content)), idf)
+        index = self.snapshot
+        query = vector(Counter(tokens(request_content)), index.idf)
+        if not query:
+            return "[]"
+        postings = [index.documentsByWord.get(term, set()) for term in query]
+        if mode == "all":
+            candidates = set.intersection(*sorted(postings, key=len))
+        else:
+            candidates = set.union(*postings)
         results = []
-        for name, weights in vectors.items():
+        for name in candidates:
+            weights = index.vectors[name]
             matched = query.keys() & weights.keys()
-            if not matched or (mode == "all" and len(matched) != len(query)):
-                continue
-            image = images[name]
+            image = index.images[name]
             score = sum(weight * weights.get(term, 0) for term, weight in query.items())
-            keywords = [term for term in sorted(weights, key=weights.get, reverse=True)
-                        if len(term) > 3][:8]
+            keywords = index.keywords[name]
             results.append({
                 "document": name, "title": image.title, "similarity": min(1, score),
-                "snippet": fragment(image.text, matched),
+                "snippet": fragment(image, matched),
                 "weights": {term: weights.get(term, 0) for term in query},
                 "language_defined": image.language_defined,
                 "summarizers": {**image.summaries, "summarizer_keywords_summary_result": keywords}

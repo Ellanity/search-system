@@ -64,6 +64,12 @@ For a fixed list of servers, edit `SERVERS` in `subclient/variables.py` and run 
 > [!WARNING]
 > Both servers listen on loopback by default. There is no access control or encryption. Only index files you intend to make readable by local users. Do not expose the research servers to the Internet.
 
+### How the search is accelerated
+
+The microserver builds an inverted index of documents by word, plus a per-document list of sentences by word. A search intersects or combines only the relevant posting lists and scores the candidates using the original vector formula. For a snippet, the first sentence covering the greatest number of different query terms wins. This trades extra memory for less work per request. No search responses are cached.
+
+The website displays the first 20 results at once and appends further pages on demand. Summaries are inserted only when opened. Language filters and metrics still use **all** results, not just the cards on screen. The small diagram shows the top 32 cosine scores relative to the best match. Use `/` to focus the search field and «Оценка» on a narrow screen to jump to the metrics.
+
 ### Metrics
 
 Mark the relevant documents in the visible ranking. Unmarked documents count as non-relevant. Enter the total number of relevant items **in the whole test collection for the current filter**, if known. Recall, F1, average precision, R-precision and the 11-point interpolated precision curve require this number. P@10 divides by ten even for a shorter result list. The labels are not inferred from cosine scores.
@@ -77,6 +83,14 @@ python -B -m unittest -v test_search
 ```
 
 The tests use temporary files and the bundled articles. They start the actual HTTP processes on local ports and check ranking, encoding, changes to the corpus, two-node search and unavailable servers.
+
+### Benchmark
+
+```
+python -B benchmark.py
+```
+
+The first run uses the 20 supplied articles and the second creates 240 temporary HTML files. The output reports index construction separately from the median of nine passes over six searches, including JSON serialization. Each pass uses the same built index. It does not time the network or the browser. Compare hit counts and the hash of the complete ordered responses (including snippets and scores) before comparing times. The test data is not a general accuracy benchmark.
 
 ### Research methods
 

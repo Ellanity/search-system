@@ -35,7 +35,8 @@ class SearchHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         path = unquote(url.path)
-        images, _, _, skipped = self.searcher.snapshot
+        index = self.searcher.snapshot
+        images = index.images
 
         if path == "/search":
             params = parse_qs(url.query)
@@ -45,7 +46,7 @@ class SearchHandler(BaseHTTPRequestHandler):
                 return self.send_error(400, "Invalid query")
             self.send(self.searcher.search(request, mode))
         elif path == "/status":
-            self.send(json.dumps({"documents": len(images), "skipped": skipped,
+            self.send(json.dumps({"documents": len(images), "skipped": index.skipped,
                                   "demo": self.searcher.directory == SOURCES}))
         elif path in ("/documents", "/documents/"):
             self.send(json.dumps(list(images), ensure_ascii=False))

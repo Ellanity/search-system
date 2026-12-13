@@ -2,7 +2,8 @@
 
 const get = id => document.getElementById(id);
 const languages = {ru: "Русский", it: "Итальянский", other: "Язык не определён"};
-const store = {documents: [], visible: [], marked: new Set(), request: null};
+const store = {documents: [], visible: [], marked: new Set(), totals: new Map(), request: null};
+const PAGE_SIZE = 20;
 const percent = value => value === null ? "—" : (value * 100).toFixed(1).replace(".", ",") + " %";
 
 function element(tag, text, className) {
@@ -56,17 +57,22 @@ function documentLanguage(doc) {
 function excerpt(text, matches) {
     const node = element("p");
     const words = new Set(matches);
-    for (const token of text.split(/([\p{L}\p{N}]+)/u)) {
-        const normalized = token.normalize("NFC").toLowerCase().replaceAll("ё", "е");
-        node.append(words.has(normalized) ? element("mark", token) : token);
+    let offset = 0;
+    for (const match of text.matchAll(/[\p{L}\p{N}]+/gu)) {
+        const word = match[0].normalize("NFC").toLowerCase().replaceAll("ё", "е");
+        if (!words.has(word)) continue;
+        node.append(text.slice(offset, match.index), element("mark", match[0]));
+        offset = match.index + match[0].length;
     }
+    node.append(text.slice(offset));
     return node;
 }
 
 function makeCard(doc, rank) {
     const card = element("article");
     const meta = element("div", undefined, "meta");
-    meta.append(element("span", rank + "  /  " + languages[documentLanguage(doc)] + "  ·  " + doc.server),
+    const ordinal = element("span", String(rank).padStart(2, "0"), "rank");
+    meta.append(ordinal, element("span", languages[documentLanguage(doc)] + "  ·  " + doc.server),
                 element("span", "Косинус " + doc.similarity.toFixed(4).replace(".", ",")));
 
     const path = doc.document.replaceAll("\\", "/").split("/");
@@ -82,24 +88,28 @@ function makeCard(doc, rank) {
     const methods = doc.language_defined || {};
     const details = element("details");
     details.append(element("summary", "Сводка и совпадения"));
-    const sections = [
-        ["Источник", doc.document],
-        ["Найдены слова", matches.join(", ")],
-        ["Ключевые слова", (summary.summarizer_keywords_summary_result || []).join(", ")],
-        ["Извлечение предложений", (summary.summarizer_classic_summary || []).join(" ")],
-        ["Метод Луна", (summary.summarizer_ml_summary_result || []).join(" ")],
-        ["N-граммы", languages[methods.by_ngramms_method]],
-        ["Алфавит", languages[methods.by_alphabet_method]],
-        ["Нейросеть", languages[methods.by_neural_network_method]]
-    ];
-    for (const [label, value] of sections) {
-        if (!value) continue;
-        const row = element("p");
-        row.append(element("strong", label + ": "), value);
-        details.append(row);
-    }
+    details.addEventListener("toggle", () => {
+        if (!details.open || details.childElementCount > 1) return;
+        const sections = [
+            ["Источник", doc.document],
+            ["Найдены слова", matches.join(", ")],
+            ["Ключевые слова", (summary.summarizer_keywords_summary_result || []).join(", ")],
+            ["Извлечение предложений", (summary.summarizer_classic_summary || []).join(" ")],
+            ["Метод Луна", (summary.summarizer_ml_summary_result || []).join(" ")],
+            ["N-граммы", languages[methods.by_ngramms_method]],
+            ["Алфавит", languages[methods.by_alphabet_method]],
+            ["Нейросеть", languages[methods.by_neural_network_method]]
+        ];
+        for (const [label, value] of sections) {
+            if (!value) continue;
+            const row = element("p");
+            row.append(element("strong", label + ": "), value);
+            details.append(row);
+        }
+    });
     const mark = element("input");
     mark.type = "checkbox";
+    mark.setAttribute("aria-label", "Релевантен: " + link.textContent);
     mark.checked = store.marked.has(doc);
     mark.onchange = () => {
         if (mark.checked) store.marked.add(doc);
@@ -138,7 +148,7 @@ function scores(judgments, total) {
 }
 
 function metrics() {
-    get("metrics").hidden = !store.visible.length;
+    get("metrics").hidden = get("judge").hidden = !store.visible.length;
     if (!store.visible.length) return;
     const total = get("total").valueAsNumber;
     const result = scores(store.visible.map(doc => store.marked.has(doc)), total);
@@ -158,14 +168,57 @@ function metrics() {
     get("curve").setAttribute("points", result.curve.map((p, i) => (24 + i * 22.8) + "," + (104 - 96 * p)).join(" "));
 }
 
+function showMore() {
+    const offset = get("content").childElementCount;
+    const batch = store.visible.slice(offset, offset + PAGE_SIZE);
+    get("content").append(...batch.map((doc, i) => makeCard(doc, offset + i + 1)));
+    const remaining = store.visible.length - offset - batch.length;
+    get("more").hidden = !remaining;
+    get("more").textContent = "Показать ещё " + Math.min(PAGE_SIZE, remaining) + " из " + remaining;
+}
+
+function drawDistribution() {
+    const bars = get("bars");
+    bars.replaceChildren();
+    const top = store.visible.slice(0, 32);
+    if (!top.length) return;
+    const peak = top[0].similarity || 1;
+    get("distribution-title").textContent = top.length > 1 ? "Сходство по рангу · топ-" + top.length : "Совпадение слов";
+    get("distribution").hidden = top.length < 2;
+    const step = 280 / top.length;
+    const labelled = top.length <= 5;
+    bars.setAttribute("viewBox", labelled ? "0 0 280 59" : "0 0 280 42");
+    top.forEach((doc, rank) => {
+        const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        const width = Math.min(38, step * .78);
+        const height = Math.max(1, doc.similarity / peak * 40);
+        rect.setAttribute("x", (rank + .5) * step - width / 2);
+        rect.setAttribute("y", 41 - height);
+        rect.setAttribute("width", width);
+        rect.setAttribute("height", height);
+        rect.setAttribute("rx", 2);
+        bars.append(rect);
+        if (labelled) {
+            const text = document.createElementNS("http://www.w3.org/2000/svg", "text");
+            text.textContent = doc.similarity.toFixed(4).replace(".", ",");
+            text.setAttribute("x", (rank + .5) * step);
+            text.setAttribute("y", 56);
+            text.setAttribute("text-anchor", "middle");
+            bars.append(text);
+        }
+    });
+}
+
 function render() {
     const language = get("language").value;
     store.visible = store.documents.filter(doc => !language || documentLanguage(doc) === language);
     get("filter").hidden = !store.documents.length;
     get("heading").textContent = store.visible.length ? "Найдено: " + store.visible.length :
         (language ? "Для этого языка нет результатов" : "Совпадений не найдено");
-    get("content").replaceChildren(...store.visible.map((doc, i) => makeCard(doc, i + 1)));
-    get("total").value = "";
+    get("content").replaceChildren();
+    showMore();
+    drawDistribution();
+    get("total").value = store.totals.get(language) || "";
     metrics();
 }
 
@@ -176,6 +229,8 @@ async function search() {
     const controller = new AbortController();
     store.request = controller;
     store.marked.clear();
+    store.totals.clear();
+    get("guide").hidden = true;
     store.documents = [];
     get("language").value = "";
     render();
@@ -204,7 +259,22 @@ get("search_form").onsubmit = event => {
 get("all").onchange = () => {
     if (get("search_input").value.trim()) search();
 };
-get("total").oninput = metrics;
+get("total").oninput = () => {
+    store.totals.set(get("language").value, get("total").value);
+    metrics();
+};
+get("more").onclick = () => {
+    const offset = get("content").childElementCount;
+    showMore();
+    get("content").children[offset]?.querySelector("a")?.focus();
+};
+document.addEventListener("keydown", event => {
+    if (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey &&
+        !event.target.matches("input,select,textarea")) {
+        event.preventDefault();
+        get("search_input").focus();
+    }
+});
 get("language").onchange = render;
 get("status").onclick = checkIndex;
 for (const button of get("examples").querySelectorAll("button")) {
@@ -230,7 +300,8 @@ if (Recognition) {
                 store.request = null;
                 store.documents = [];
                 render();
-                get("heading").textContent = "Введите запрос для поиска";
+                get("guide").hidden = false;
+                get("heading").textContent = "Как искать";
                 return;
             }
             const total = phrase.match(/^(?:количество )?релевантных документов(?: в базе)?\s+(\d+)/i);
@@ -244,10 +315,10 @@ if (Recognition) {
             search();
         };
         recognition.onerror = () => notice("Голосовой ввод недоступен. Введите запрос с клавиатуры.");
-        recognition.onend = () => { voice.disabled = false; voice.textContent = "Диктовать"; };
+        recognition.onend = () => { voice.disabled = false; voice.setAttribute("aria-label", "Голосовой запрос"); };
         try {
             recognition.start();
-            voice.textContent = "Слушаю…";
+            voice.setAttribute("aria-label", "Слушаю…");
             voice.disabled = true;
         } catch {
             recognition.onerror();

@@ -51,6 +51,35 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(self.search("!!!"), [])
         self.assertEqual(self.search("пример"), [])
 
+    def test_sentence_coverage_and_stable_ties(self):
+        body = ("Кабель для сети. TCP и кабель находятся в первом фрагменте. "
+                "Кабель и TCP повторяются позже.")
+        for name in ("b.html", "a.html"):
+            (self.root / name).write_text(body, encoding="utf-8")
+        self.searcher.refresh()
+        first, second = self.search("TCP кабель", "all")
+        self.assertEqual(first["document"], "documents/a.html")
+        self.assertEqual(first["similarity"], second["similarity"])
+        self.assertEqual(first["snippet"], "TCP и кабель находятся в первом фрагменте.")
+        self.assertEqual(self.search("кабель")[0]["snippet"], "Кабель для сети.")
+        self.assertEqual(self.search("TCP отсутствует", "all"), [])
+        self.assertEqual(len(self.search("TCP TCP", "all")), 2)
+
+    def test_recovery_reuses_unchanged_images(self):
+        (self.root / "good.htm").write_text("Кабель", encoding="utf-8")
+        broken = self.root / "recover.htm"
+        broken.write_bytes(b"\xff")
+        self.searcher.refresh()
+        previous = self.searcher.snapshot
+        self.assertEqual(previous.skipped, 1)
+        broken.write_text("Сеть", encoding="utf-8")
+        self.searcher.refresh()
+        current = self.searcher.snapshot
+        self.assertEqual(current.skipped, 0)
+        self.assertIs(previous.images["documents/good.htm"], current.images["documents/good.htm"])
+        self.assertEqual(len(self.search("кабель сеть")), 2)
+        self.assertEqual(self.search("сеть")[0]["document"], "documents/recover.htm")
+
     def test_visible_text_only(self):
         (self.root / "page.html").write_text(
             "<script>invisible</script><style>other</style><p>Индексация &amp; поиск</p>", encoding="utf-8")

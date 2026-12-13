@@ -12,6 +12,7 @@ import codecs
 
 # work with text
 import re
+from collections import Counter
 
 
 class Definer(object):
@@ -139,36 +140,21 @@ class DefinerNGrammsMethod(Definer):
 
     # create profile for got text 
     @staticmethod
-    def createNGramsProfileForText(text):
-        created_ngrams_list: list = []
-        
-        def getNgramsFromWord(word, ngram_size) -> list:
-            ngrams = list()
-            if bool(re.search(r'\d', word)) or type(word) != str:
-                return []
-            elif len(word) <= ngram_size:
-                ngrams.append(word)
+    def createNGramsProfileForText(text, limit=None):
+        # Repeated words contribute the same n-grams. Count each distinct
+        # spelling once, preserving first occurrence for equal frequencies.
+        counts = Counter()
+        size = NGRAMM_SIZE
+        for word, frequency in Counter(text.split(" ")).items():
+            if not word or re.search(r"\d", word):
+                continue
+            if len(word) <= size:
+                counts[word] += frequency
             else:
-                for i in range(len(word) - (ngram_size - 1)):
-                    ngram = word[i:i + ngram_size]
-                    ngrams.append(ngram)
-            return ngrams
-            
-        for word in text.split(" "):
-            if word != "" and word is not None:
-                ngrams = getNgramsFromWord(word, NGRAMM_SIZE)
-                created_ngrams_list += ngrams
+                for i in range(len(word) - size + 1):
+                    counts[word[i:i + size]] += frequency
+        return [word for word, _ in counts.most_common(limit)]
 
-        created_ngrams: dict = {}
-        for ngram in created_ngrams_list:
-            if created_ngrams.get(ngram):
-                created_ngrams[ngram] += 1
-            else:
-                created_ngrams[ngram] = 1
-
-        ngrams_to_return = list(dict(sorted(created_ngrams.items(), key=lambda x:x[1], reverse=True)))
-        return ngrams_to_return 
-    
     # create or rewrite doc of ngrams for every found source doc 
     # and created profiles for them 
     @staticmethod
@@ -197,7 +183,9 @@ class DefinerNGrammsMethod(Definer):
     @staticmethod
     def profileDistance(ngram_profile_1, ngram_profile_2):
         # Look up each rank once, instead of scanning both lists for each n-gram.
-        ranks = {value: index for index, value in enumerate(ngram_profile_2)}
+        ranks = ngram_profile_2
+        if not isinstance(ranks, dict):
+            ranks = {value: index for index, value in enumerate(ranks)}
         return sum(abs(index - ranks[value]) if value in ranks else len(ngram_profile_1)
                    for index, value in enumerate(ngram_profile_1))
 
@@ -246,12 +234,7 @@ class DefinerAlphabetMethod(Definer):
     def define(text: str) -> str:
         text = TextProcessor.makeClearedTextFromRawHtmlText(text)
         
-        chars = {}
-        for char in text:
-            if char == " ": continue
-            if not chars.get(char): chars[char] = 1 
-            else: chars[char] += 1 
-
+        chars = Counter(text)
         languages_weights = {language: 0 for language in LANGUAGES_TO_DEFINE}
         for char in chars:
             for language in LANGUAGES_TO_DEFINE:
